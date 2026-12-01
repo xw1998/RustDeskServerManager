@@ -40,7 +40,7 @@ internal sealed class MainForm : Form
         Text = $"RustDesk 自建服务器 · 一键部署 v{AppPaths.Version}";
         StartPosition = FormStartPosition.Manual;
         Size = new Size(1010, 740);
-        MinimumSize = new Size(900, 620);
+        MinimumSize = new Size(640, 460);
         Font = new Font("Microsoft YaHei UI", 9F);
         // 本界面用绝对像素布局，按 DPI 缩放即可，不要用字体比例自动缩放（会整体缩到 0.8）
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -75,39 +75,68 @@ internal sealed class MainForm : Form
 
     private Control BuildHeader()
     {
+        // 头部用布局容器，不写死像素：不同分辨率 / 缩放比例下都不会把标题挤掉
         var panel = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 68,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Color.FromArgb(18, 26, 40),
-            Padding = new Padding(20, 12, 20, 10)
+            Padding = new Padding(20, 10, 20, 10)
         };
 
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0)
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var texts = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
         var title = new Label
         {
             Text = "RustDesk 自建服务器",
             ForeColor = Color.White,
             Font = new Font("Microsoft YaHei UI", 15F, FontStyle.Bold),
             AutoSize = true,
-            Location = new Point(20, 10)
+            Margin = new Padding(0)
         };
         var sub = new Label
         {
             Text = "hbbs + hbbr 单文件图形化部署 · 自托管 ID/中继服务",
             ForeColor = Color.FromArgb(150, 165, 190),
             AutoSize = true,
-            Location = new Point(22, 40)
+            Margin = new Padding(2, 0, 0, 0)
         };
+        texts.Controls.Add(title);
+        texts.Controls.Add(sub);
 
         _lblHeaderState.Text = "● 已停止";
         _lblHeaderState.ForeColor = Color.FromArgb(255, 120, 110);
         _lblHeaderState.Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold);
         _lblHeaderState.AutoSize = true;
-        _lblHeaderState.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        _lblHeaderState.Location = new Point(panel.Width - 140, 22);
-        panel.Resize += (_, _) => _lblHeaderState.Left = panel.Width - _lblHeaderState.Width - 24;
+        _lblHeaderState.Anchor = AnchorStyles.Right;
+        _lblHeaderState.TextAlign = ContentAlignment.MiddleRight;
+        _lblHeaderState.Margin = new Padding(12, 0, 0, 0);
 
-        panel.Controls.AddRange(new Control[] { title, sub, _lblHeaderState });
+        layout.Controls.Add(texts, 0, 0);
+        layout.Controls.Add(_lblHeaderState, 1, 0);
+        panel.Controls.Add(layout);
         return panel;
     }
 
@@ -136,11 +165,21 @@ internal sealed class MainForm : Form
     private TabPage BuildServerPage()
     {
         var page = NewPage("① 服务端");
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(4) };
+        // 内容按“内容高度”排布，外层 AutoScroll：小屏/高缩放下滚一下就能看到并点到所有按钮
+        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = page.BackColor };
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 3,
+            Padding = new Padding(4),
+            MinimumSize = new Size(720, 0)
+        };
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 196));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 92));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 110));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 124));
 
         // 网络
         var gbNet = new GroupBox { Text = " 服务器地址与端口 ", Dock = DockStyle.Fill, Padding = new Padding(12, 8, 12, 8) };
@@ -281,9 +320,17 @@ internal sealed class MainForm : Form
 
         root.Controls.Add(gbNet, 0, 0);
         root.Controls.Add(gbKey, 0, 1);
-        root.Controls.Add(gbRun, 0, 2);
-        root.Controls.Add(gbHost, 0, 3);
-        page.Controls.Add(root);
+        root.Controls.Add(gbHost, 0, 2);
+        scroll.Controls.Add(root);
+
+        // 启停这一排在底栏固定住：窗口再小也不需要滚动就能点到启动/停止
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 92, Padding = new Padding(4, 2, 4, 4) };
+        gbRun.Dock = DockStyle.Fill;
+        bottom.Controls.Add(gbRun);
+
+        // Dock 的布局顺序与 z-order 相反：先加 Fill，再加 Bottom
+        page.Controls.Add(scroll);
+        page.Controls.Add(bottom);
         return page;
     }
 
@@ -459,14 +506,27 @@ internal sealed class MainForm : Form
         }
     }
 
-    /// <summary>高分屏下按 DPI 放大后可能超出屏幕，这里做一次收敛与居中。</summary>
+    /// <summary>
+    /// 按当前屏幕工作区收敛窗口：能放下就用设计尺寸并居中，放不下直接最大化。
+    /// 缩放比例用 DeviceDpi 计算，避免在 125%/150% 的 1366×768 笔记本上把窗口撑出屏幕。
+    /// </summary>
     private void FitToScreen()
     {
         var wa = Screen.FromControl(this).WorkingArea;
-        var maxW = wa.Width - 40;
-        var maxH = wa.Height - 60;
-        if (Width > maxW) Width = maxW;
-        if (Height > maxH) Height = maxH;
+        var s = DeviceDpi / 96f;
+        var wantW = (int)(1010 * s);
+        var wantH = (int)(740 * s);
+
+        // 最小可用尺寸也要按 DPI 缩放，否则在 150% 下根本无法缩到工作区以内
+        MinimumSize = new Size((int)(640 * s), (int)(460 * s));
+
+        if (wa.Width < wantW || wa.Height < wantH)
+        {
+            WindowState = FormWindowState.Maximized;
+            return;
+        }
+
+        Size = new Size(Math.Min(wantW, wa.Width - 24), Math.Min(wantH, wa.Height - 48));
         Location = new Point(wa.Left + (wa.Width - Width) / 2, wa.Top + (wa.Height - Height) / 2);
     }
 

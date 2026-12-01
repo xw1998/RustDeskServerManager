@@ -12,6 +12,7 @@
 
 - **单文件部署**：`RustDeskServerManager.exe` 内置 `hbbs.exe` / `hbbr.exe` / `rustdesk-utils.exe`，拷过去就能用，首次运行自动释放到 `%ProgramData%`
 - **全图形化**：公网 IP 自动探测、端口修改、密钥生成/复制/重新生成、启动/停止、hbbs/hbbr 双进程状态
+- **自适应布局**：小分辨率 / 高 DPI 下自动最大化并给内容加滚动条，「启动/停止」固定在底栏始终可见可点
 - **一键放行防火墙**：按端口 + 按程序两条规则一起下发，避免首次运行时弹「Windows 已阻止此应用」
 - **端口自检**：逐个 bind 测试 5 个 TCP + 1 个 UDP，并检查是否落在 Windows 保留端口段（`10013` 的根因），给出换端口/腾端口/永久保留三种解法；也可 `RustDeskServerManager.exe --check-ports` 无界面跑
 - **开机自启两种形态**：界面常驻（可最小化到托盘）或注册为 **Windows 服务**（同一 exe 加 `--service`，无人值守）
