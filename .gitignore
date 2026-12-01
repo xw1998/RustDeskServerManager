@@ -1,0 +1,12 @@
+# 构建产物
+bin/
+obj/
+dist/
+tmp/
+
+# 上游二进制（用 tools/fetch-vendor.sh 拉取，不入库）
+vendor/
+
+# 本地配置与日志
+*.user
+config.json
