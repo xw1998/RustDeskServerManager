@@ -10,8 +10,8 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>RustDeskServerManager</AssemblyName>
     <RootNamespace>RustDeskServerManager</RootNamespace>
-    <AssemblyVersion>1.0.3.0</AssemblyVersion>
-    <FileVersion>1.0.3.0</FileVersion>
+    <AssemblyVersion>1.0.4.0</AssemblyVersion>
+    <FileVersion>1.0.4.0</FileVersion>
     <Product>RustDesk 服务端一键管理器</Product>
     <Company>self-hosted</Company>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>

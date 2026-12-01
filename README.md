@@ -15,7 +15,9 @@
 - **自适应布局**：小分辨率 / 高 DPI 下自动最大化并给内容加滚动条，「启动/停止」固定在底栏始终可见可点
 - **一键放行防火墙**：按端口 + 按程序两条规则一起下发，避免首次运行时弹「Windows 已阻止此应用」
 - **端口自检**：逐个 bind 测试 5 个 TCP + 1 个 UDP，失败时用 `netstat` 反查占用进程，直接写出进程名与 PID；再检查是否落在 Windows 保留端口段（`10013` 的另一根因），给出清场/换端口/腾端口/永久保留几种解法；也可 `RustDeskServerManager.exe --check-ports` 无界面跑
-- **开机自启两种形态**：界面常驻（可最小化到托盘）或注册为 **Windows 服务**（同一 exe 加 `--service`，无人值守）
+- **托盘右键菜单**：显示主界面 / 启动服务 / 停止服务 / 清理残留 / 打开数据目录 / 退出——窗口关掉后也摸得回来，退出时会先停掉 hbbs/hbbr，不留进程占着端口
+- **一键清理残留**：底栏「清理残留」把界面进程、Windows 服务、残留的 hbbs/hbbr 一次收干净，专门治 `10013` 清不掉的情况
+- **开机自启两种形态**：界面常驻（可最小化到托盘）或注册为 **Windows 服务**（同一 exe 加 `--service`，无人值守）；已开着一份时再双击 exe 只会把已有窗口叫出来，不会开第二份
 - **客户端配置生成器**：自动产出 Windows 重命名法 / Linux TOML / Android-iOS 三种现成配置文本，复制即用
 - **设备列表**：只读解析 hbbs 的 sqlite，直接看已注册设备的主机名 / 系统 / 版本 / 最后在线
 - **运行日志**：hbbs、hbbr 的 stdout 实时聚合，按天落盘到 `logs\`
@@ -128,7 +130,7 @@ C:\ProgramData\RustDeskServerManager\
 |---|---|
 | 客户端连不上 | 安全组是否放了 **UDP 21116**；是否在云厂商 NAT 后面（需要端口映射或直连公网 IP） |
 | 一直走中继、速度慢 | P2P 打洞失败，属正常；中继限速默认 32 Mb/s，小带宽够用 |
-| 日志 `os error 10013` | 两种可能：①自己上一份 hbbs/hbbr 或旧服务还独占着端口（最常见）——点「端口自检」，报告会写出占用进程名与 PID，按报告里的清场命令处理后重启；②端口落在 Windows 保留段（Hyper-V/WSL2/Docker 开机占一段动态端口）——换端口 / `net stop winnat && net start winnat` 后立刻启动 / 用 `netsh int ipv4 add excludedportrange ... store=persistent` 永久占用 |
+| 日志 `os error 10013` | 两种可能：①**自己上一份 hbbs/hbbr 或旧服务还独占着端口**（最常见）——点「端口自检」看是谁占的（报告写出进程名与 PID），再点「清理残留」一键收干净；②端口落在 Windows 保留段（Hyper-V/WSL2/Docker 开机占一段动态端口）——换端口 / `net stop winnat && net start winnat` 后立刻启动 / 用 `netsh int ipv4 add excludedportrange ... store=persistent` 永久占用 |
 | 日志 `os error 10048` | 端口被占用，多半是界面模式与系统服务同时开着：`sc query RustDeskServerManager`、`tasklist \| findstr /i "hbbs hbbr"` 各查一遍，留一个即可 |
 | 端口被占用 | `netstat -ano \| findstr 2111`，再结束对应 PID |
 | 首次运行报「Windows 已阻止」 | 用管理员身份点「一键放行防火墙端口」，会补程序级规则 |

@@ -23,6 +23,7 @@ internal sealed class MainForm : Form
     private readonly CheckBox _chkTray = new();
     private readonly Button _btnStart = new();
     private readonly Button _btnStop = new();
+    private readonly Button _btnClean = new();
     private readonly RichTextBox _txtClient = new();
     private readonly TextBox _txtLog = new();
     private readonly CheckBox _chkAutoScroll = new();
@@ -30,13 +31,16 @@ internal sealed class MainForm : Form
     private readonly Label _lblDevices = new();
     private readonly Timer _timer = new() { Interval = 1000 };
     private readonly NotifyIcon _tray;
+    private readonly System.Threading.EventWaitHandle? _activate;
     private bool _loaded;
     private DateTime _startedAt = DateTime.MinValue;
     private bool _portHintShown;
+    private bool _reallyExit;
     private bool _pendingPortAlert;
 
-    public MainForm()
+    public MainForm(System.Threading.EventWaitHandle? activate = null)
     {
+        _activate = activate;
         Text = $"RustDesk 自建服务器 · 一键部署 v{AppPaths.Version}";
         StartPosition = FormStartPosition.Manual;
         Size = new Size(1010, 740);
@@ -54,6 +58,33 @@ internal sealed class MainForm : Form
             Text = "RustDesk 自建服务器"
         };
         _tray.DoubleClick += (_, _) => RestoreFromTray();
+        _tray.ContextMenuStrip = BuildTrayMenu();
+
+        // 再次双击 exe 时，第二个实例只会 Set 这个事件，由这里把窗口叫出来
+        if (_activate != null)
+        {
+            var th = new System.Threading.Thread(() =>
+            {
+                while (true)
+                {
+                    try
+                    {
+                        if (!_activate.WaitOne()) continue;
+                    }
+                    catch { return; }
+                    SafeUi(() =>
+                    {
+                        if (IsDisposed) return;
+                        Show();
+                        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                        Activate();
+                        BringToFront();
+                    });
+                }
+            })
+            { IsBackground = true };
+            th.Start();
+        }
 
         // 注意：Dock 的布局顺序与 z-order 相反，最后一个加入的最先占位。
         // 让 Tab(填充) 先加、状态栏次之、头部最后，避免头部盖住选项卡标签。
@@ -254,10 +285,11 @@ internal sealed class MainForm : Form
 
         // 运行控制
         var gbRun = new GroupBox { Text = " 运行控制 ", Dock = DockStyle.Fill, Padding = new Padding(12, 10, 12, 8) };
-        var run = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5 };
+        var run = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 6 };
         run.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
         run.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
-        run.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 20));
+        run.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 116));
+        run.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 16));
         run.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         run.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
 
@@ -281,10 +313,16 @@ internal sealed class MainForm : Form
         _lblHbbr.AutoSize = true;
         _lblHbbr.Margin = new Padding(16, 10, 0, 0);
 
+        _btnClean.Text = "清理残留";
+        _btnClean.Dock = DockStyle.Fill;
+        _btnClean.Height = 38;
+        _btnClean.Click += (_, _) => CleanupOccupancy();
+
         run.Controls.Add(_btnStart, 0, 0);
         run.Controls.Add(_btnStop, 1, 0);
-        run.Controls.Add(_lblHbbs, 3, 0);
-        run.Controls.Add(_lblHbbr, 4, 0);
+        run.Controls.Add(_btnClean, 2, 0);
+        run.Controls.Add(_lblHbbs, 4, 0);
+        run.Controls.Add(_lblHbbr, 5, 0);
         gbRun.Controls.Add(run);
 
         // 驻留
@@ -533,7 +571,7 @@ internal sealed class MainForm : Form
     private void OnClosing(object? sender, FormClosingEventArgs e)
     {
         SaveInputs();
-        if (_chkTray.Checked && e.CloseReason == CloseReason.UserClosing)
+        if (!_reallyExit && _chkTray.Checked && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
             Hide();
@@ -544,6 +582,7 @@ internal sealed class MainForm : Form
         _server.Dispose();
         _tray.Visible = false;
         _tray.Dispose();
+        try { _activate?.Dispose(); } catch { }
     }
 
     private void RestoreFromTray()
@@ -611,7 +650,22 @@ internal sealed class MainForm : Form
         }
 
         var stats = PortDiagnostics.Check(_cfg);
-        var bad = stats.Where(s => !s.Free).ToList();
+        var mine = stats.Where(s => s.Mine).ToList();
+        if (mine.Count > 0 && !_server.IsRunning)
+        {
+            // 端口被本程序的 hbbs/hbbr 占着，但我们手上没有它的句柄 —— 典型是上次异常退出留下的残留
+            AppendLog("系统", "检测到残留的 hbbs/hbbr 仍占着端口：" +
+                string.Join(" | ", mine.Select(s => $"{s.Proto}{s.Port}")));
+            if (MessageBox.Show(this,
+                    "端口已被本程序的 hbbs/hbbr 占着，多半是上次没退干净留下的残留进程。\n\n" +
+                    "点“是”结束它们再启动，点“否”取消。",
+                    "已有 hbbs/hbbr 在运行", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                return;
+            CleanupOccupancy(askFirst: false);
+            stats = PortDiagnostics.Check(_cfg);
+        }
+
+        var bad = stats.Where(s => !s.Free && !s.Mine).ToList();
         if (bad.Count > 0)
         {
             var detail = string.Join("\n", bad.Select(s => $"  {s.Proto} {s.Port}：{s.Reason}"));
@@ -867,8 +921,16 @@ internal sealed class MainForm : Form
             PortDiagnostics.ExcludedRanges("tcp"), PortDiagnostics.ExcludedRanges("udp"));
         AppendLog("系统", "端口体检：" + string.Join(" | ",
             stats.Select(s => $"{(s.Free ? "OK" : "BAD")} {s.Proto}{s.Port}")));
+
+        var bad = stats.Where(s => !s.Free && !s.Mine).ToList();
         MessageBox.Show(this, report, "端口体检", MessageBoxButtons.OK,
-            stats.All(s => s.Free) ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            bad.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+
+        if (bad.Count > 0 && MessageBox.Show(this,
+                "要不要直接清理？\n\n会结束所有 hbbs/hbbr 进程；若安装过 Windows 服务，也会停止并删除它。\n" +
+                "只动本程序自己的东西，不影响其他软件。",
+                "清理残留", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+            CleanupOccupancy(askFirst: false);
     }
 
     private void SafeUi(Action action)
@@ -880,6 +942,118 @@ internal sealed class MainForm : Form
             else action();
         }
         catch { }
+    }
+
+    /// <summary>托盘右键菜单：最小化后也能启动/停止/清理/退出，不然摸不着人。</summary>
+    private ContextMenuStrip BuildTrayMenu()
+    {
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        var miShow = new ToolStripMenuItem("显示主界面") { Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold) };
+        miShow.Click += (_, _) => RestoreFromTray();
+
+        var miStart = new ToolStripMenuItem("启动服务");
+        miStart.Click += (_, _) => StartServer();
+        var miStop = new ToolStripMenuItem("停止服务");
+        miStop.Click += (_, _) => { _server.Stop(); RefreshState(); };
+        var miClean = new ToolStripMenuItem("清理残留 hbbs/hbbr");
+        miClean.Click += (_, _) => CleanupOccupancy();
+        var miDir = new ToolStripMenuItem("打开数据目录");
+        miDir.Click += (_, _) => OpenFolder(AppPaths.Root);
+        var miExit = new ToolStripMenuItem("退出");
+        miExit.Click += (_, _) => ExitApp();
+
+        menu.Items.Add(miShow);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(miStart);
+        menu.Items.Add(miStop);
+        menu.Items.Add(miClean);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(miDir);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(miExit);
+
+        menu.Opening += (_, _) =>
+        {
+            var running = _server.IsRunning;
+            miStart.Enabled = !running && !ServiceManager.IsRunning();
+            miStop.Enabled = running;
+        };
+        return menu;
+    }
+
+    /// <summary>真正退出：先把 hbbs/hbbr 收干净，别留它们在后台占端口。</summary>
+    private void ExitApp()
+    {
+        if (_server.IsRunning)
+        {
+            if (MessageBox.Show(this,
+                    "服务正在运行，退出会同时停止 hbbs/hbbr。\n\n" +
+                    "（不停掉的话它们会留在后台继续占着端口，下次启动就会报 10013。）\n\n确定退出？",
+                    "退出", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+            _server.Stop();
+        }
+        _reallyExit = true;
+        Close();
+    }
+
+    /// <summary>兜底清场：停界面进程、停并删服务、杀掉所有 hbbs/hbbr，然后重新体检。</summary>
+    private void CleanupOccupancy(bool askFirst = true)
+    {
+        if (askFirst && MessageBox.Show(this,
+                "将做三件事：\n" +
+                "  1. 停止界面托管的 hbbs/hbbr；\n" +
+                "  2. 若安装过 Windows 服务，停止并删除它；\n" +
+                "  3. 结束所有残留的 hbbs.exe / hbbr.exe 进程。\n\n" +
+                "只动本程序自己的东西，不影响其他软件。确定继续？",
+                "清理残留", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+
+        _server.Stop();
+        var sb = new StringBuilder();
+        sb.AppendLine("· 已停止界面托管的 hbbs/hbbr。");
+
+        if (ServiceManager.IsInstalled())
+        {
+            try
+            {
+                var r = ServiceManager.Uninstall().Trim();
+                sb.AppendLine(r.Length > 0 ? "· 系统服务：" + r.Replace(Environment.NewLine, " / ") : "· 系统服务已删除。");
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("· 卸载系统服务失败：" + ex.Message + "（请以管理员身份运行本程序）");
+            }
+        }
+        else
+        {
+            sb.AppendLine("· 没有安装系统服务。");
+        }
+
+        var killed = PortDiagnostics.KillStrays();
+        sb.AppendLine(killed.Count > 0
+            ? $"· 已结束残留进程 PID：{string.Join(", ", killed)}"
+            : "· 没有发现残留的 hbbs/hbbr 进程。");
+
+        RefreshState();
+        var stats = PortDiagnostics.Check(_cfg);
+        var bad = stats.Where(s => !s.Free && !s.Mine).ToList();
+        sb.AppendLine();
+        if (bad.Count == 0)
+        {
+            sb.AppendLine("端口现在全部可用，可以点“启动服务”。");
+        }
+        else
+        {
+            sb.AppendLine("清理后仍有端口不可用：");
+            foreach (var s in bad) sb.AppendLine($"  × {s.Proto} {s.Port}：{s.Reason}");
+            sb.AppendLine();
+            sb.AppendLine("这些是别的程序占着的，点“端口自检”看报告里的处理办法。");
+        }
+
+        AppendLog("系统", "清理残留：" + sb.ToString().Replace(Environment.NewLine, " | "));
+        MessageBox.Show(this, sb.ToString(), bad.Count == 0 ? "清理完成" : "仍有端口不可用",
+            MessageBoxButtons.OK, bad.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
 
     // ---------------- 小工具 ----------------
@@ -924,6 +1098,9 @@ internal sealed class MainForm : Form
         "三、开机自启",
         "    点“安装为系统服务”：会以 Windows 服务方式注册，服务器重启、无人登录也能自启。",
         "    注意：服务运行时“启动服务”按钮会变灰，避免两边抢端口；要改回界面托管，先点“卸载服务”。",
+        "    托盘图标右键有菜单：显示主界面 / 启动服务 / 停止服务 / 清理残留 / 打开数据目录 / 退出。",
+        "    窗口关掉后服务还在跑，要真的退出请用托盘菜单里的“退出”（会先停掉 hbbs/hbbr）。",
+        "    忘了程序在哪：再双击一次 exe，会把已经在跑的那个窗口叫出来，不会开第二份。",
         "",
         "四、3Mbps 小带宽怎么用",
         "    · RustDesk 优先 P2P 直连，打洞成功时服务器只走信令，几乎不占带宽；",

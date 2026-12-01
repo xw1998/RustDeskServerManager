@@ -1,4 +1,5 @@
 using System.ServiceProcess;
+using System.Threading;
 using System.Text;
 using System.Windows.Forms;
 
@@ -22,7 +23,7 @@ internal static class Program
                 PortDiagnostics.ExcludedRanges("tcp"), PortDiagnostics.ExcludedRanges("udp"));
             var text = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 公网地址 {cfg.PublicHost}{Environment.NewLine}" + report;
             try { File.WriteAllText(Path.Combine(AppPaths.LogDir, "portcheck.txt"), text, Encoding.UTF8); } catch { }
-            Environment.ExitCode = stats.All(s => s.Free) ? 0 : 2;
+            Environment.ExitCode = stats.All(s => s.Free || s.Mine) ? 0 : 2;   // 被自己的 hbbs/hbbr 占着不算失败
             return;
         }
 
@@ -38,15 +39,26 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             MessageBox.Show(e.ExceptionObject?.ToString() ?? "未知错误", "未处理的错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
 
+        // 单实例：再双击一次 exe，不该是弹个"请去托盘找"，而应该把已经在跑的那个窗口叫出来
         using var mutex = new Mutex(true, "RustDeskServerManager.SingleInstance", out var created);
         if (!created)
         {
-            MessageBox.Show("程序已经在运行，请在系统托盘查看。", "RustDesk 自建服务器",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
+            try
+            {
+                using var h = EventWaitHandle.OpenExisting("RustDeskServerManager.Activate");
+                h.Set();          // 通知第一个实例：有人找你，把窗口亮出来
+                return;
+            }
+            catch
+            {
+                MessageBox.Show("程序已经在运行，请在系统托盘查看。", "RustDesk 自建服务器",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
         }
 
-        Application.Run(new MainForm());
+        var activate = new EventWaitHandle(false, EventResetMode.AutoReset, "RustDeskServerManager.Activate");
+        Application.Run(new MainForm(activate));
     }
 }
 

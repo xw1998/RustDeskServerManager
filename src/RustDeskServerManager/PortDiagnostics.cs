@@ -12,10 +12,17 @@ namespace RustDeskServerManager;
 /// </summary>
 internal static class PortDiagnostics
 {
-    internal sealed record PortStat(int Port, string Proto, bool Free, string Reason);
+    /// <summary>自己人：这些进程占着端口，说明服务本来就在跑，不算故障。</summary>
+    private static readonly string[] OwnNames = { "hbbs", "hbbr", "RustDeskServerManager" };
+
+    internal sealed record PortStat(int Port, string Proto, bool Free, string Reason, bool Mine = false);
+
+    private static readonly Dictionary<string, string> NetstatCache = new();
 
     public static List<PortStat> Check(AppConfig cfg)
     {
+        lock (NetstatCache) NetstatCache.Clear();   // 一次体检内复用同一份 netstat 输出
+
         var tcp = new List<int> { cfg.NatTestPort, cfg.IdPort, cfg.RelayPort, cfg.IdWebSocketPort, cfg.RelayWebSocketPort };
         var result = new List<PortStat>();
         var tcpExcluded = ExcludedRanges("tcp");
@@ -30,7 +37,21 @@ internal static class PortDiagnostics
 
     private static PortStat Probe(int port, string proto, List<(int Start, int End)> excluded)
     {
-        var inRange = excluded.Any(r => port >= r.Start && port <= r.End);
+        // 一、先问系统"谁在那儿听着"。Windows 上 bind 测试不可靠：SO_REUSEADDR 能让同一个
+        // 地址:端口被重复绑定（netstat 里两个 LISTENING 并存），光靠"能不能绑上"会把
+        // 已被 hbbs 占着的端口误判成可用。所以以 netstat 为准。
+        var pid = PidOf(port, proto);
+        if (pid > 0)
+        {
+            var name = ProcessNameOf(pid);
+            if (IsOwn(name))
+                return new PortStat(port, proto, false,
+                    $"已被本程序的 {name}.exe 占用（PID {pid}）——服务正在运行", true);
+            return new PortStat(port, proto, false,
+                name.Length > 0 ? $"已被 {name}.exe (PID {pid}) 占用" : $"已被 PID {pid} 占用");
+        }
+
+        // 二、没人听着，再看能不能绑：绑不上但又没人占，基本就是落在保留段或权限问题
         bool free;
         string reason;
         if (proto == "TCP")
@@ -38,13 +59,11 @@ internal static class PortDiagnostics
         else
             free = TryUdp(port, out reason);
 
-        if (inRange)
-        {
-            // 保留段里的端口，即使这一刻绑得上，也可能被随机分配走
+        if (excluded.Any(r => port >= r.Start && port <= r.End))
             return new PortStat(port, proto, false,
-                "落在 Windows 保留端口段（Hyper-V/WSL/Docker 动态端口），连接会被拒绝（10013）");
-        }
-        return new PortStat(port, proto, free, free ? "可用" : reason);
+                "落在 Windows 保留端口段（Hyper-V/WSL/Docker 动态端口），任何程序都绑不上（10013）");
+
+        return new PortStat(port, proto, free, reason);
     }
 
     private static bool TryTcp(int port, out string reason)
@@ -106,14 +125,46 @@ internal static class PortDiagnostics
         };
     }
 
-    /// <summary>找出占用该端口的进程，返回形如 "hbbs (PID 6180)"；查不到返回空串。</summary>
+    /// <summary>找出占用该端口的进程，返回形如 "hbbs.exe (PID 6180)"；查不到返回空串。</summary>
     public static string Owner(int port, string proto)
     {
         var pid = PidOf(port, proto);
         if (pid <= 0) return "";
-        var name = "未知进程";
-        try { name = Process.GetProcessById(pid).ProcessName; } catch { }
-        return $"{name}.exe (PID {pid})";
+        var name = ProcessNameOf(pid);
+        return name.Length == 0 ? $"PID {pid}" : $"{name}.exe (PID {pid})";
+    }
+
+    private static string ProcessNameOf(int pid)
+    {
+        try { return Process.GetProcessById(pid).ProcessName; } catch { return ""; }
+    }
+
+    private static bool IsOwn(string processName) =>
+        processName.Length > 0 &&
+        OwnNames.Any(n => n.Equals(processName, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>结束所有 hbbs/hbbr 进程（界面托管的、上次残留的、服务拉起的都算），返回被结束的 PID。</summary>
+    public static List<int> KillStrays()
+    {
+        var killed = new List<int>();
+        foreach (var name in new[] { "hbbs", "hbbr" })
+        {
+            Process[] list;
+            try { list = Process.GetProcessesByName(name); } catch { continue; }
+            foreach (var p in list)
+            {
+                try
+                {
+                    var pid = p.Id;
+                    p.Kill(entireProcessTree: true);
+                    p.WaitForExit(3000);
+                    killed.Add(pid);
+                }
+                catch { }
+                finally { try { p.Dispose(); } catch { } }
+            }
+        }
+        return killed;
     }
 
     /// <summary>用 netstat 反查占用该端口的 PID（IPGlobalProperties 不给 PID）。UDP 没有连接状态，按协议放宽判断。</summary>
@@ -122,16 +173,7 @@ internal static class PortDiagnostics
         var udp = proto.Equals("UDP", StringComparison.OrdinalIgnoreCase);
         try
         {
-            var psi = new ProcessStartInfo("netstat", $"-ano -p {(udp ? "udp" : "tcp")}")
-            {
-                RedirectStandardOutput = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            using var p = Process.Start(psi);
-            if (p == null) return 0;
-            var text = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(5000);
+            var text = Netstat(udp);
             foreach (var line in text.Split('\n'))
             {
                 var t = line.Trim();
@@ -152,6 +194,38 @@ internal static class PortDiagnostics
         }
         catch { }
         return 0;
+    }
+
+    /// <summary>netstat 输出缓存：一次体检里 6 个端口共用同一份快照。</summary>
+    private static string Netstat(bool udp)
+    {
+        var key = udp ? "udp" : "tcp";
+        lock (NetstatCache)
+        {
+            if (NetstatCache.TryGetValue(key, out var cached)) return cached;
+        }
+
+        var text = "";
+        try
+        {
+            var psi = new ProcessStartInfo("netstat", $"-ano -p {key}")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var p = Process.Start(psi);
+            if (p != null)
+            {
+                text = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(10000);
+            }
+        }
+        catch { }
+
+        lock (NetstatCache) NetstatCache[key] = text;
+        return text;
     }
 
     /// <summary>读取 netsh 的保留端口段，例如 Hyper-V 开机后占掉的一大段动态端口。</summary>
@@ -191,11 +265,20 @@ internal static class PortDiagnostics
         foreach (var s in stats)
             sb.AppendLine($"  {(s.Free ? "√" : "×")} {s.Proto,-3} {s.Port,-6} {s.Reason}");
 
-        var bad = stats.Where(s => !s.Free).ToList();
+        var bad = stats.Where(s => !s.Free && !s.Mine).ToList();
+        var mine = stats.Where(s => s.Mine).ToList();
         if (bad.Count == 0)
         {
             sb.AppendLine();
-            sb.AppendLine("全部端口可绑定。若客户端仍连不上，请检查云服务器安全组与系统防火墙。");
+            if (mine.Count > 0)
+            {
+                sb.AppendLine("端口被本程序自己的 hbbs/hbbr 占着，说明服务已经在运行——不是故障，直接连即可。");
+                sb.AppendLine("要在界面上重新启动，先点“停止服务”；要彻底清场，用右下角的“清理残留”。");
+            }
+            else
+            {
+                sb.AppendLine("全部端口可绑定。若客户端仍连不上，请检查云服务器安全组与系统防火墙。");
+            }
             return sb.ToString();
         }
 
