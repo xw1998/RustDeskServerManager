@@ -759,11 +759,13 @@ internal sealed class MainForm : Form
                 AppendLog("系统", "安装服务前先停止界面托管的 hbbs/hbbr，避免两边抢端口。");
                 _server.Stop();
             }
-            var output = install ? ServiceManager.Install() : ServiceManager.Uninstall();
-            AppendLog("系统", (install ? "安装服务：" : "卸载服务：") + output.Replace(Environment.NewLine, " | "));
-            if (install && ServiceManager.IsInstalled())
-                AppendLog("系统", "服务已安装，hbbs/hbbr 现在由 Windows 服务托管；本界面不再重复拉起进程，关掉本窗口不影响服务。");
-            MessageBox.Show(this, output, install ? "服务安装结果" : "服务卸载结果", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            var res = install ? ServiceManager.Install() : ServiceManager.Uninstall();
+            AppendLog("系统", (install ? "安装服务：" : "卸载服务：") + res.Message.Replace(Environment.NewLine, " "));
+            if (res.Raw.Length > 0)
+                AppendLog("系统", "sc 原始返回：" + res.Raw.Replace(Environment.NewLine, " | "));
+            MessageBox.Show(this, res.Message,
+                install ? (res.Ok ? "服务已安装" : "服务安装未完成") : (res.Ok ? "服务已卸载" : "服务卸载未完成"),
+                MessageBoxButtons.OK, res.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
             RefreshState();
         }
         catch (Exception ex)
@@ -1030,8 +1032,8 @@ internal sealed class MainForm : Form
         {
             try
             {
-                var r = ServiceManager.Uninstall().Trim();
-                sb.AppendLine(r.Length > 0 ? "· 系统服务：" + r.Replace(Environment.NewLine, " / ") : "· 系统服务已删除。");
+                var r = ServiceManager.Uninstall();
+                sb.AppendLine("· 系统服务：" + r.Message.Replace(Environment.NewLine, " "));
             }
             catch (Exception ex)
             {
