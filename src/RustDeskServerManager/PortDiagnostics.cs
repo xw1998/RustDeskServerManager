@@ -59,7 +59,7 @@ internal static class PortDiagnostics
         }
         catch (SocketException ex)
         {
-            reason = Describe(ex.SocketErrorCode);
+            reason = Describe(ex.SocketErrorCode, port, "TCP");
             return false;
         }
         catch (Exception ex)
@@ -79,7 +79,7 @@ internal static class PortDiagnostics
         }
         catch (SocketException ex)
         {
-            reason = Describe(ex.SocketErrorCode);
+            reason = Describe(ex.SocketErrorCode, port, "UDP");
             return false;
         }
         catch (Exception ex)
@@ -89,12 +89,70 @@ internal static class PortDiagnostics
         }
     }
 
-    private static string Describe(SocketError code) => code switch
+    private static string Describe(SocketError code, int port, string proto)
     {
-        SocketError.AccessDenied => "端口被系统保留或需要特权（10013）",
-        SocketError.AddressAlreadyInUse => "端口已被其他程序占用（10048，可能是界面/服务双开或别的软件）",
-        _ => $"绑定失败：{code}"
-    };
+        // 无论 10013 还是 10048，先看看到底是谁占着：Windows 上"对方独占绑定"时报的是 10013，
+        // 光看错误码很容易误判成"系统保留"，实际往往是自己上一份 hbbs/hbbr 或旧服务还在跑。
+        var owner = Owner(port, proto);
+        return code switch
+        {
+            SocketError.AccessDenied => owner.Length > 0
+                ? $"端口被 {owner} 以独占方式占用（10013）"
+                : "端口被系统保留或需要特权（10013）",
+            SocketError.AddressAlreadyInUse => owner.Length > 0
+                ? $"端口已被 {owner} 占用（10048）"
+                : "端口已被其他程序占用（10048）",
+            _ => $"绑定失败：{code}"
+        };
+    }
+
+    /// <summary>找出占用该端口的进程，返回形如 "hbbs (PID 6180)"；查不到返回空串。</summary>
+    public static string Owner(int port, string proto)
+    {
+        var pid = PidOf(port, proto);
+        if (pid <= 0) return "";
+        var name = "未知进程";
+        try { name = Process.GetProcessById(pid).ProcessName; } catch { }
+        return $"{name}.exe (PID {pid})";
+    }
+
+    /// <summary>用 netstat 反查占用该端口的 PID（IPGlobalProperties 不给 PID）。UDP 没有连接状态，按协议放宽判断。</summary>
+    public static int PidOf(int port, string proto)
+    {
+        var udp = proto.Equals("UDP", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            var psi = new ProcessStartInfo("netstat", $"-ano -p {(udp ? "udp" : "tcp")}")
+            {
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var p = Process.Start(psi);
+            if (p == null) return 0;
+            var text = p.StandardOutput.ReadToEnd();
+            p.WaitForExit(5000);
+            foreach (var line in text.Split('\n'))
+            {
+                var t = line.Trim();
+                if (!t.StartsWith(udp ? "UDP" : "TCP", StringComparison.OrdinalIgnoreCase)) continue;
+                var parts = t.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < (udp ? 4 : 5)) continue;
+                var local = parts[1];
+                var idx = local.LastIndexOf(':');
+                if (idx < 0) continue;
+                if (!int.TryParse(local[(idx + 1)..], out var pt) || pt != port) continue;
+                if (!udp)
+                {
+                    // TCP 只有监听态才是"占着端口"；ESTABLISHED 是已经连上的会话，不算冲突。
+                    if (!parts[3].Equals("LISTENING", StringComparison.OrdinalIgnoreCase)) continue;
+                }
+                if (int.TryParse(parts[udp ? 3 : 4], out var pid)) return pid;
+            }
+        }
+        catch { }
+        return 0;
+    }
 
     /// <summary>读取 netsh 的保留端口段，例如 Hyper-V 开机后占掉的一大段动态端口。</summary>
     public static List<(int Start, int End)> ExcludedRanges(string proto)
@@ -160,11 +218,28 @@ internal static class PortDiagnostics
         var busyHit = bad.Where(s => s.Reason.Contains("占用")).ToList();
         if (busyHit.Count > 0)
         {
+            var self = busyHit.Any(s => s.Reason.Contains("hbbs", StringComparison.OrdinalIgnoreCase)
+                                     || s.Reason.Contains("hbbr", StringComparison.OrdinalIgnoreCase)
+                                     || s.Reason.Contains(AppPaths.ServiceName, StringComparison.OrdinalIgnoreCase)
+                                     || s.Reason.Contains("RustDeskServerManager", StringComparison.OrdinalIgnoreCase));
             sb.AppendLine();
-            sb.AppendLine("有端口已被占用。请先确认没有同时开着界面模式和系统服务：");
-            sb.AppendLine("  sc query " + AppPaths.ServiceName);
-            sb.AppendLine("  tasklist | findstr /i \"hbbs hbbr\"");
-            sb.AppendLine("若是别的软件占用，用 netstat -ano | findstr <端口> 找到 PID 后处理，或换端口。");
+            if (self)
+            {
+                sb.AppendLine("占着端口的就是 RustDesk 自己——上一份进程还没退干净，或 Windows 服务还在跑。");
+                sb.AppendLine("先清场，再启动：");
+                sb.AppendLine($"  sc stop {AppPaths.ServiceName}");
+                sb.AppendLine($"  sc delete {AppPaths.ServiceName}");
+                sb.AppendLine("  taskkill /f /im hbbs.exe");
+                sb.AppendLine("  taskkill /f /im hbbr.exe");
+                sb.AppendLine("然后回到本界面点“启动服务”。界面模式和服务模式只能二选一。");
+            }
+            else
+            {
+                sb.AppendLine("有端口被别的程序占着。请先确认没有同时开着界面模式和系统服务：");
+                sb.AppendLine("  sc query " + AppPaths.ServiceName);
+                sb.AppendLine("  tasklist | findstr /i \"hbbs hbbr\"");
+                sb.AppendLine("若确实不是 RustDesk，用 netstat -ano | findstr <端口> 找到 PID 后处理，或换端口。");
+            }
         }
 
         if (tcpReserved.Count > 0)

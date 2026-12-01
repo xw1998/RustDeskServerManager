@@ -774,7 +774,7 @@ internal sealed class MainForm : Form
         {
             _portHintShown = true;
             _pendingPortAlert = false;
-            AppendLog("系统", "hbbs/hbbr 因端口问题退出（10013 端口被 Windows 保留 / 10048 端口被占用）。点“端口自检”查看详情。");
+            AppendLog("系统", "hbbs/hbbr 因端口问题退出（10013 端口被其他进程独占或落在 Windows 保留段 / 10048 端口被占用）。点“端口自检”，报告会写出占用进程名与 PID。");
             _tray.ShowBalloonTip(3000, "服务没能启动", "端口不可用：点“端口自检”查看解决办法。", ToolTipIcon.Warning);
         }
 
@@ -942,8 +942,10 @@ internal sealed class MainForm : Form
         "六、常见问题",
         "    · 客户端连不上：检查公网 IP 是否填错、安全组是否放行、Key 是否一致；",
         "    · 能连但很卡：大概率走了中继，检查 UDP 21116 是否被运营商或安全组阻断（UDP 不通就只能中继）；",
-        "    · 端口占用：点“端口自检”，会列出每个端口能否绑定；被占用就换端口或结束旧进程；",
-        "    · 报 os error 10013：端口落在 Windows 保留段（Hyper-V/WSL2/Docker 开机占一段），",
+        "    · 端口自检：会逐个试绑 5 个 TCP + 1 个 UDP，失败的端口直接写出占用进程名与 PID；",
+        "    · 报 os error 10013 且报告写了 hbbs/hbbr/RustDeskServerManager：就是自己上一份没退干净，",
+        "      先 sc stop/delete 服务，再 taskkill hbbs.exe、hbbr.exe，然后重新启动（界面与服务只能开一个）；",
+        "    · 报 os error 10013 且报告没写进程名：端口落在 Windows 保留段（Hyper-V/WSL2/Docker 开机占一段），",
         "      解法：换个端口 / net stop winnat 再 net start winnat 后立刻启动 / 用 netsh 永久排除该段；",
         "    · 报 os error 10048：多半是界面和系统服务各起了一份，查 sc query 与 tasklist，只留一个；",
         "    · 数据在哪：默认 C:\\ProgramData\\RustDeskServerManager（设备库 data\\db_v2.sqlite3，密钥同目录）。",
