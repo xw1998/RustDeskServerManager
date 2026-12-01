@@ -1,4 +1,5 @@
 using System.ServiceProcess;
+using System.Text;
 using System.Windows.Forms;
 
 namespace RustDeskServerManager;
@@ -10,6 +11,20 @@ internal static class Program
     {
         AppPaths.Init();
         BinExtractor.Ensure();
+
+        // 无界面自检：RustDeskServerManager.exe --check-ports
+        // 结果写到 logs\portcheck.txt，便于在云主机上用批处理/远程终端排查。
+        if (args.Any(a => a.Equals("--check-ports", StringComparison.OrdinalIgnoreCase)))
+        {
+            var cfg = AppConfig.Load();
+            var stats = PortDiagnostics.Check(cfg);
+            var report = PortDiagnostics.Report(cfg, stats,
+                PortDiagnostics.ExcludedRanges("tcp"), PortDiagnostics.ExcludedRanges("udp"));
+            var text = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 公网地址 {cfg.PublicHost}{Environment.NewLine}" + report;
+            try { File.WriteAllText(Path.Combine(AppPaths.LogDir, "portcheck.txt"), text, Encoding.UTF8); } catch { }
+            Environment.ExitCode = stats.All(s => s.Free) ? 0 : 2;
+            return;
+        }
 
         if (args.Any(a => a.Equals("--service", StringComparison.OrdinalIgnoreCase)))
         {

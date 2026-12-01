@@ -13,6 +13,7 @@
 - **单文件部署**：`RustDeskServerManager.exe` 内置 `hbbs.exe` / `hbbr.exe` / `rustdesk-utils.exe`，拷过去就能用，首次运行自动释放到 `%ProgramData%`
 - **全图形化**：公网 IP 自动探测、端口修改、密钥生成/复制/重新生成、启动/停止、hbbs/hbbr 双进程状态
 - **一键放行防火墙**：按端口 + 按程序两条规则一起下发，避免首次运行时弹「Windows 已阻止此应用」
+- **端口自检**：逐个 bind 测试 5 个 TCP + 1 个 UDP，并检查是否落在 Windows 保留端口段（`10013` 的根因），给出换端口/腾端口/永久保留三种解法；也可 `RustDeskServerManager.exe --check-ports` 无界面跑
 - **开机自启两种形态**：界面常驻（可最小化到托盘）或注册为 **Windows 服务**（同一 exe 加 `--service`，无人值守）
 - **客户端配置生成器**：自动产出 Windows 重命名法 / Linux TOML / Android-iOS 三种现成配置文本，复制即用
 - **设备列表**：只读解析 hbbs 的 sqlite，直接看已注册设备的主机名 / 系统 / 版本 / 最后在线
@@ -126,7 +127,9 @@ C:\ProgramData\RustDeskServerManager\
 |---|---|
 | 客户端连不上 | 安全组是否放了 **UDP 21116**；是否在云厂商 NAT 后面（需要端口映射或直连公网 IP） |
 | 一直走中继、速度慢 | P2P 打洞失败，属正常；中继限速默认 32 Mb/s，小带宽够用 |
-| 端口被占用 | `netstat -ano \| findstr 2111`，再结束对应 PID；注意界面模式与服务模式不要同时跑 |
+| 日志 `os error 10013` | 端口落在 Windows 保留段（Hyper-V/WSL2/Docker 开机占一段动态端口）：点「端口自检」看报告，或换端口 / `net stop winnat && net start winnat` 后立刻启动 / 用 `netsh int ipv4 add excludedportrange ... store=persistent` 永久占用 |
+| 日志 `os error 10048` | 端口被占用，多半是界面模式与系统服务同时开着：`sc query RustDeskServerManager`、`tasklist \| findstr /i "hbbs hbbr"` 各查一遍，留一个即可 |
+| 端口被占用 | `netstat -ano \| findstr 2111`，再结束对应 PID |
 | 首次运行报「Windows 已阻止」 | 用管理员身份点「一键放行防火墙端口」，会补程序级规则 |
 | 杀软报 exe 释放 exe | 单文件自解压特性，把 `%ProgramData%\RustDeskServerManager` 与 exe 加入白名单 |
 | 密钥丢了 | `data\id_ed25519*` 是唯一凭据，请自行备份；重新生成后所有客户端都要换 Key |
@@ -140,7 +143,7 @@ C:\ProgramData\RustDeskServerManager\
 
 ## 已知边界
 
-- 界面模式与服务模式是两套生命周期，**不要同时启动**（同一端口会冲突）。
+- 界面模式与服务模式是两套生命周期。服务在跑时「启动服务」会禁用并提示；要改由界面托管，先「卸载服务」。
 - 「一键放行防火墙」「安装/卸载服务」需要管理员权限；非管理员会提示以管理员身份重启。
 - `hbbr` 的限速（32 Mb/s）目前没有界面开关，需要改的话得自己加参数。
 - 设备列表读的是 hbbs 的库，与 `rustdesk-api` 管理台的数据不互通。

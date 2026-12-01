@@ -31,6 +31,9 @@ internal sealed class MainForm : Form
     private readonly Timer _timer = new() { Interval = 1000 };
     private readonly NotifyIcon _tray;
     private bool _loaded;
+    private DateTime _startedAt = DateTime.MinValue;
+    private bool _portHintShown;
+    private bool _pendingPortAlert;
 
     public MainForm()
     {
@@ -170,9 +173,11 @@ internal sealed class MainForm : Form
         btnFw.Click += (_, _) => ApplyFirewall();
         var btnAdmin = new Button { Text = "以管理员身份重启", Width = 140, Height = 28, Margin = new Padding(0, 2, 8, 2) };
         btnAdmin.Click += (_, _) => RelaunchAsAdmin();
+        var btnCheck = new Button { Text = "端口自检", Width = 100, Height = 28, Margin = new Padding(0, 2, 8, 2) };
+        btnCheck.Click += (_, _) => RunPortCheck();
         var btnOpenData = new Button { Text = "打开数据目录", Width = 110, Height = 28, Margin = new Padding(0, 2, 0, 2) };
         btnOpenData.Click += (_, _) => OpenFolder(AppPaths.Root);
-        fwBar.Controls.AddRange(new Control[] { btnFw, btnAdmin, btnOpenData });
+        fwBar.Controls.AddRange(new Control[] { btnFw, btnCheck, btnAdmin, btnOpenData });
         net.Controls.Add(fwBar, 0, 2);
         net.SetColumnSpan(fwBar, 4);
 
@@ -533,8 +538,38 @@ internal sealed class MainForm : Form
             MessageBox.Show(this, "ID 服务器端口和中继端口不能相同。", "端口冲突", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
+        if (ServiceManager.IsInstalled() && ServiceManager.IsRunning())
+        {
+            AppendLog("系统", "系统服务已在运行，界面不再重复启动。要改由界面托管，请先“卸载服务”。");
+            MessageBox.Show(this,
+                "RustDesk 已经由 Windows 服务在运行。再启动一份会抢同一个端口（报 10013/10048），两边都起不来。\n\n" +
+                "· 想继续用服务托管：关掉本窗口即可；\n" +
+                "· 想改由界面托管：先点“卸载服务”，再点“启动服务”。",
+                "服务已在运行", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            RefreshState();
+            return;
+        }
+
+        var stats = PortDiagnostics.Check(_cfg);
+        var bad = stats.Where(s => !s.Free).ToList();
+        if (bad.Count > 0)
+        {
+            var detail = string.Join("\n", bad.Select(s => $"  {s.Proto} {s.Port}：{s.Reason}"));
+            AppendLog("系统", "端口自检未通过：" + detail.Replace(Environment.NewLine, " | "));
+            if (MessageBox.Show(this,
+                    "以下端口当前不可用：\n\n" + detail + "\n\n点“是”查看体检报告与解决办法，点“否”仍然尝试启动。",
+                    "端口自检未通过", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+            {
+                RunPortCheck();
+                return;
+            }
+        }
+
         try
         {
+            _startedAt = DateTime.Now;
+            _pendingPortAlert = false;
+            _portHintShown = false;
             _server.Start(_cfg);
             AppendLog("系统", $"服务已启动：ID {_cfg.PublicHost}:{_cfg.IdPort}，中继 {_cfg.PublicHost}:{_cfg.RelayPort}");
             RefreshClientText();
@@ -605,6 +640,11 @@ internal sealed class MainForm : Form
         }
         try
         {
+            if (install && _server.IsRunning)
+            {
+                AppendLog("系统", "安装服务前先停止界面托管的 hbbs/hbbr，避免两边抢端口。");
+                _server.Stop();
+            }
             var output = install ? ServiceManager.Install() : ServiceManager.Uninstall();
             AppendLog("系统", (install ? "安装服务：" : "卸载服务：") + output.Replace(Environment.NewLine, " | "));
             MessageBox.Show(this, output, install ? "服务安装结果" : "服务卸载结果", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -650,8 +690,11 @@ internal sealed class MainForm : Form
         var hbbr = _server.HbbrRunning;
         var running = hbbs || hbbr;
 
-        _btnStart.Enabled = !running;
-        _btnStart.BackColor = running ? Color.FromArgb(150, 165, 182) : Color.FromArgb(30, 144, 255);
+        var installed = ServiceManager.IsInstalled();
+        var svcRunning = installed && ServiceManager.IsRunning();
+
+        _btnStart.Enabled = !running && !svcRunning;
+        _btnStart.BackColor = running || svcRunning ? Color.FromArgb(150, 165, 182) : Color.FromArgb(30, 144, 255);
         _btnStop.Enabled = running;
         _lblHbbs.Text = hbbs ? $"hbbs：运行中 (PID {_server.HbbsPid})" : "hbbs：未运行";
         _lblHbbr.Text = hbbr ? $"hbbr：运行中 (PID {_server.HbbrPid})" : "hbbr：未运行";
@@ -661,12 +704,19 @@ internal sealed class MainForm : Form
         _lblHeaderState.Text = running ? "● 运行中" : "● 已停止";
         _lblHeaderState.ForeColor = running ? Color.FromArgb(80, 220, 140) : Color.FromArgb(255, 120, 110);
 
-        var installed = ServiceManager.IsInstalled();
-        var svcRunning = installed && ServiceManager.IsRunning();
         _lblService.Text = installed
             ? $"Windows 服务：已安装{(svcRunning ? "，正在运行（登录前即可用）" : "，当前已停止")}"
             : "Windows 服务：未安装（仅本界面运行时有效）";
         _lblService.ForeColor = svcRunning ? Color.SeaGreen : installed ? Color.DarkOrange : Color.Gray;
+
+        // 两个进程都退出且日志里出现过 10013/10048：被端口挡住了，给一次可操作提示
+        if (_pendingPortAlert && !_portHintShown && !running && DateTime.Now - _startedAt < TimeSpan.FromSeconds(60))
+        {
+            _portHintShown = true;
+            _pendingPortAlert = false;
+            AppendLog("系统", "hbbs/hbbr 因端口问题退出（10013 端口被 Windows 保留 / 10048 端口被占用）。点“端口自检”查看详情。");
+            _tray.ShowBalloonTip(3000, "服务没能启动", "端口不可用：点“端口自检”查看解决办法。", ToolTipIcon.Warning);
+        }
 
         if (_loaded) RefreshClientText();
     }
@@ -741,7 +791,25 @@ internal sealed class MainForm : Form
         });
     }
 
-    private void OnLog(string source, string line) => AppendLog(source, line);
+    private void OnLog(string source, string line)
+    {
+        if (line.Contains("os error 10013") || line.Contains("10048") || line.Contains("10013"))
+            _pendingPortAlert = true;
+        AppendLog(source, line);
+    }
+
+    /// <summary>端口自检：把结果写进日志并弹窗。</summary>
+    private void RunPortCheck()
+    {
+        SaveInputs();
+        var stats = PortDiagnostics.Check(_cfg);
+        var report = PortDiagnostics.Report(_cfg, stats,
+            PortDiagnostics.ExcludedRanges("tcp"), PortDiagnostics.ExcludedRanges("udp"));
+        AppendLog("系统", "端口体检：" + string.Join(" | ",
+            stats.Select(s => $"{(s.Free ? "OK" : "BAD")} {s.Proto}{s.Port}")));
+        MessageBox.Show(this, report, "端口体检", MessageBoxButtons.OK,
+            stats.All(s => s.Free) ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+    }
 
     private void SafeUi(Action action)
     {
@@ -795,7 +863,7 @@ internal sealed class MainForm : Form
         "",
         "三、开机自启",
         "    点“安装为系统服务”：会以 Windows 服务方式注册，服务器重启、无人登录也能自启。",
-        "    注意：安装服务后不要再用本界面启动，否则会端口冲突（界面会提示）。",
+        "    注意：服务运行时“启动服务”按钮会变灰，避免两边抢端口；要改回界面托管，先点“卸载服务”。",
         "",
         "四、3Mbps 小带宽怎么用",
         "    · RustDesk 优先 P2P 直连，打洞成功时服务器只走信令，几乎不占带宽；",
@@ -814,7 +882,10 @@ internal sealed class MainForm : Form
         "六、常见问题",
         "    · 客户端连不上：检查公网 IP 是否填错、安全组是否放行、Key 是否一致；",
         "    · 能连但很卡：大概率走了中继，检查 UDP 21116 是否被运营商或安全组阻断（UDP 不通就只能中继）；",
-        "    · 端口占用：改端口或先停止旧进程（任务管理器结束 hbbs.exe / hbbr.exe）；",
+        "    · 端口占用：点“端口自检”，会列出每个端口能否绑定；被占用就换端口或结束旧进程；",
+        "    · 报 os error 10013：端口落在 Windows 保留段（Hyper-V/WSL2/Docker 开机占一段），",
+        "      解法：换个端口 / net stop winnat 再 net start winnat 后立刻启动 / 用 netsh 永久排除该段；",
+        "    · 报 os error 10048：多半是界面和系统服务各起了一份，查 sc query 与 tasklist，只留一个；",
         "    · 数据在哪：默认 C:\\ProgramData\\RustDeskServerManager（设备库 data\\db_v2.sqlite3，密钥同目录）。",
         "",
         "七、许可",
