@@ -32,7 +32,7 @@
 ### 1. 拿到 exe
 
 - 下载 Release 中的 `RustDeskServerManager.exe`（约 54 MB，win-x64），或从源码自行编译（见下文）
-- 或者用打包好的 `RustDeskServerManager-v1.0.0.zip`（exe + 使用说明）
+- 或者用打包好的 `RustDeskServerManager-v1.0.7.zip`（exe + 使用说明）
 
 ### 2. 在云主机上运行
 

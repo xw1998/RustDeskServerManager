@@ -896,6 +896,8 @@ internal sealed class MainForm : Form
         sb.AppendLine("--------------------------------------------------------");
         sb.AppendLine("【连接关系】");
         sb.AppendLine("  被控端与控制端都要填上面的服务器 + Key；");
+        sb.AppendLine("  ⚠ ID/中继服务器只填 IP 或 IP:端口，不要加 http:// —— 加了会被当成主机名，报 11001“不知道这样的主机”；");
+        sb.AppendLine("    http:// 只有“API 服务器”那一栏才用（走 rustdesk-api 时才是 21114），没部署 API 就留空。");
         sb.AppendLine($"  ID 服务器 TCP/UDP {_numIdPort.Value}，NAT 测试 TCP {_numIdPort.Value - 1}；");
         sb.AppendLine($"  中继 TCP {_numRelayPort.Value}；WebSocket TCP {_numIdPort.Value + 2} / {_numRelayPort.Value + 2}。");
         sb.AppendLine();
@@ -1134,6 +1136,7 @@ internal sealed class MainForm : Form
         "六、常见问题",
         "    · 客户端连不上：检查公网 IP 是否填错、安全组是否放行、Key 是否一致；",
         "    · 能连但很卡：大概率走了中继，检查 UDP 21116 是否被运营商或安全组阻断（UDP 不通就只能中继）；",
+        "    · 客户端报 11001「不知道这样的主机」：ID/中继服务器填成了 http://IP:端口，去掉 http:// 只留 IP 或 IP:端口；",
         "    · 端口自检：会逐个试绑 5 个 TCP + 1 个 UDP，失败的端口直接写出占用进程名与 PID；",
         "    · 报 os error 10013 且报告写了 hbbs/hbbr/RustDeskServerManager：就是自己上一份没退干净，",
         "      先 sc stop/delete 服务，再 taskkill hbbs.exe、hbbr.exe，然后重新启动（界面与服务只能开一个）；",
