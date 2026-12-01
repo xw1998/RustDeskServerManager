@@ -761,6 +761,8 @@ internal sealed class MainForm : Form
             }
             var output = install ? ServiceManager.Install() : ServiceManager.Uninstall();
             AppendLog("系统", (install ? "安装服务：" : "卸载服务：") + output.Replace(Environment.NewLine, " | "));
+            if (install && ServiceManager.IsInstalled())
+                AppendLog("系统", "服务已安装，hbbs/hbbr 现在由 Windows 服务托管；本界面不再重复拉起进程，关掉本窗口不影响服务。");
             MessageBox.Show(this, output, install ? "服务安装结果" : "服务卸载结果", MessageBoxButtons.OK, MessageBoxIcon.Information);
             RefreshState();
         }
@@ -810,13 +812,24 @@ internal sealed class MainForm : Form
         _btnStart.Enabled = !running && !svcRunning;
         _btnStart.BackColor = running || svcRunning ? Color.FromArgb(150, 165, 182) : Color.FromArgb(30, 144, 255);
         _btnStop.Enabled = running;
-        _lblHbbs.Text = hbbs ? $"hbbs：运行中 (PID {_server.HbbsPid})" : "hbbs：未运行";
-        _lblHbbr.Text = hbbr ? $"hbbr：运行中 (PID {_server.HbbrPid})" : "hbbr：未运行";
-        _lblHbbs.ForeColor = hbbs ? Color.SeaGreen : Color.Gray;
-        _lblHbbr.ForeColor = hbbr ? Color.SeaGreen : Color.Gray;
+        // 服务托管时本界面拿不到子进程句柄，但服务确实在跑，别显示成"未运行"误导人
+        if (!running && svcRunning)
+        {
+            _lblHbbs.Text = "hbbs：由 Windows 服务托管";
+            _lblHbbr.Text = "hbbr：由 Windows 服务托管";
+            _lblHbbs.ForeColor = Color.SeaGreen;
+            _lblHbbr.ForeColor = Color.SeaGreen;
+        }
+        else
+        {
+            _lblHbbs.Text = hbbs ? $"hbbs：运行中 (PID {_server.HbbsPid})" : "hbbs：未运行";
+            _lblHbbr.Text = hbbr ? $"hbbr：运行中 (PID {_server.HbbrPid})" : "hbbr：未运行";
+            _lblHbbs.ForeColor = hbbs ? Color.SeaGreen : Color.Gray;
+            _lblHbbr.ForeColor = hbbr ? Color.SeaGreen : Color.Gray;
+        }
 
-        _lblHeaderState.Text = running ? "● 运行中" : "● 已停止";
-        _lblHeaderState.ForeColor = running ? Color.FromArgb(80, 220, 140) : Color.FromArgb(255, 120, 110);
+        _lblHeaderState.Text = running || svcRunning ? "● 运行中" : "● 已停止";
+        _lblHeaderState.ForeColor = running || svcRunning ? Color.FromArgb(80, 220, 140) : Color.FromArgb(255, 120, 110);
 
         _lblService.Text = installed
             ? $"Windows 服务：已安装{(svcRunning ? "，正在运行（登录前即可用）" : "，当前已停止")}"
